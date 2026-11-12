@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.18.0] - 2026-11-12
 
 ### Added
-- **Fifteen more agents.** Each connector was built from the agent's own source code, read-only, and only
+- **Seventeen more agents (27 in all).** Each connector was built from the agent's own source code, read-only, and only
   what happens after the app starts is counted:
   - **Gemini CLI**: its chat logs (`~/.gemini/tmp/<project>/chats/session-*.jsonl`); a message rewritten with
     the same id is counted once; thinking is added to output tokens, cache taken out of input (computed).
