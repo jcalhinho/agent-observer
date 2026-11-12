@@ -282,13 +282,14 @@ repository. So the app first spots it by its process, then reads that history in
 parent, up to the git root): your messages (the `####` lines), the model announced at startup, each
 `Applied edit to …` as a changed file, and the `Tokens: … sent, … received` line. Aider writes rounded numbers
 there ("2.3k"): they are marked estimated, the cost shows **≈**, and new input is what was sent minus the
-cache. An Aider session started before the app is read from the end of its history.
+cache. `/run`, `/test`, `/git` and `!` messages run a shell
+command: their text is kept only when you keep commands. An Aider session started before the app is read from the end of its history.
 
 ### Crush and Zed
 
 - **Crush** only keeps, per session, the tokens of its **latest step**, replaced at each step and with the
   cache included but not broken out. The app counts each change as one step: the cache is not separated
-  (no cache hit rate, no cache discount in the cost), and a very short step between two reads can escape it.
+  (no cache hit rate; the input is marked estimated and the cost shows **≈**), and a very short step between two reads can escape it.
 - **Zed** keeps each thread's **running token total** and rewrites the whole thread at each save. The app
   compares each save with the previous one: each exchange's tokens are the difference between the totals
   (computed values), the tools those that appeared. Only Zed's built-in agent is read; an external agent run

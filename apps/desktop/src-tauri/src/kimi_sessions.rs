@@ -9,9 +9,11 @@
 //! - `metadata` ouvre le journal ;
 //! - `llm.request` donne le modèle (`kind` loop) ;
 //! - `turn.prompt` est un message, `origin` user pour ceux de l'utilisateur ;
-//! - `context.append_loop_event` porte `event` : `tool.call`, `tool.result`, et
-//!   `step.end` avec l'usage d'un appel au modèle (`inputOther` sans le cache,
-//!   `inputCacheRead`, `inputCacheCreation`, `output`) ;
+//! - `turn.steer` d'origine user : un message envoyé pendant un tour ;
+//! - `context.append_loop_event` porte `event` : `tool.call`, `tool.result` ;
+//! - `usage.record` (durable, src/agent/usage/usageOps.ts) : l'usage de chaque
+//!   appel au modèle, compactions comprises (`inputOther` sans le cache,
+//!   `inputCacheRead`, `inputCacheCreation`, `output`), avec son modèle ;
 //! - `turn.ended` clôt un tour (`reason`, `durationMs`).
 //!
 //! Le dossier du projet vient de `~/.kimi-code/projects.json`
@@ -45,9 +47,9 @@ pub struct KimiMonitor {
     projects_read: Option<SystemTime>,
 }
 
-/// `~/.kimi-code` (app/bootstrap/bootstrap.ts, resolveKimiHome).
+/// `$KIMI_CODE_HOME`, sinon `~/.kimi-code` (app/bootstrap/bootstrap.ts, resolveKimiHome).
 pub fn home() -> PathBuf {
-    tail::home().join(".kimi-code")
+    tail::env_dir("KIMI_CODE_HOME").unwrap_or_else(|| tail::home().join(".kimi-code"))
 }
 
 impl KimiMonitor {
@@ -92,7 +94,8 @@ impl KimiMonitor {
         }
     }
 
-    /// Chaque journal, avec l'espace et la session auxquels il appartient.
+    /// Chaque journal, avec l'espace et la session auxquels il appartient ; celui
+    /// de la session elle-même vient en premier, puis ceux des sous-agents.
     fn journals(&self) -> Vec<(PathBuf, String, String)> {
         let mut found = Vec::new();
         for workspace in tail::subdirs(&self.home.join("sessions")) {
@@ -100,11 +103,12 @@ impl KimiMonitor {
             for session in tail::subdirs(&workspace) {
                 let session_id = name_of(&session);
                 let mut files = vec![session.join("wire.jsonl")];
-                files.extend(
-                    tail::subdirs(&session.join("agents"))
-                        .into_iter()
-                        .map(|agent| agent.join("wire.jsonl")),
-                );
+                // Les sous-agents peuvent en lancer d'autres : `agents/` est lu sur plusieurs niveaux.
+                files.extend(tail::recent_files_deep(
+                    &session.join("agents"),
+                    4,
+                    &|name: &str| name == "wire.jsonl",
+                ));
                 for file in files {
                     if file.is_file() && tail::recent(&file) {
                         found.push((file, workspace_id.clone(), session_id.clone()));
@@ -127,7 +131,15 @@ impl Poll for KimiMonitor {
     fn poll(&mut self, prompts: bool, commands: bool) -> Vec<SessionEvent> {
         self.refresh_projects();
         let mut events = Vec::new();
-        for (path, workspace, session) in self.journals() {
+        let journals = self.journals();
+        let paths: Vec<PathBuf> = journals.iter().map(|(path, _, _)| path.clone()).collect();
+        self.tail.retain(&paths);
+        self.contexts.retain(|path, _| paths.contains(path));
+        let started_at = self.tail.started_at();
+        for (path, workspace, session) in journals {
+            let root = path.parent().is_some_and(|dir| {
+                dir.file_name().and_then(|n| n.to_str()) == Some(session.as_str())
+            });
             let read = self.tail.read(&path);
             if read.fresh {
                 self.contexts.insert(
@@ -144,6 +156,13 @@ impl Poll for KimiMonitor {
                 context.project_path = self.projects.get(&workspace).cloned();
             }
             for record in tail::json_lines(&read.lines) {
+                if tail::parse_time(record.get("time")).is_some_and(|at| at < started_at) {
+                    continue;
+                }
+                // Le journal d'un sous-agent ne commence pas une nouvelle session.
+                if !root && record.get("type").and_then(Value::as_str) == Some("metadata") {
+                    continue;
+                }
                 events.extend(project_record(
                     &record,
                     context,
@@ -189,12 +208,33 @@ fn project_record(
             }
             Vec::new()
         }
-        Some("turn.prompt") if record.get("origin").and_then(Value::as_str) == Some("user") => {
+        Some("turn.prompt" | "turn.steer")
+            if record.get("origin").and_then(Value::as_str) == Some("user") =>
+        {
             let mut user = event(context, EventKind::UserMessage);
             if prompts {
                 user.content = tail::content_text(record.get("input"));
             }
             vec![user]
+        }
+        Some("usage.record") => {
+            let Some(usage) = record.get("usage") else {
+                return Vec::new();
+            };
+            let number = |key: &str| usage.get(key).and_then(Value::as_u64);
+            let mut used = event(context, EventKind::ModelUsage);
+            if let Some(model) = record.get("model").and_then(Value::as_str) {
+                used.model = Some(tail::provider(model.to_owned()));
+            }
+            used.input_tokens = number("inputOther").map(tail::provider);
+            used.output_tokens = number("output").map(tail::provider);
+            used.cache_read_tokens = number("inputCacheRead")
+                .filter(|n| *n > 0)
+                .map(tail::provider);
+            used.cache_write_tokens = number("inputCacheCreation")
+                .filter(|n| *n > 0)
+                .map(tail::provider);
+            vec![used]
         }
         Some("turn.ended") => {
             let mut checkpoint = event(context, EventKind::Checkpoint);
@@ -265,26 +305,6 @@ fn project_record(
                     }
                     vec![finished]
                 }
-                Some("step.end") => {
-                    let Some(usage) = loop_event.get("usage") else {
-                        return Vec::new();
-                    };
-                    let number = |key: &str| usage.get(key).and_then(Value::as_u64);
-                    let mut used = event(context, EventKind::ModelUsage);
-                    used.input_tokens = number("inputOther").map(tail::provider);
-                    used.output_tokens = number("output").map(tail::provider);
-                    used.cache_read_tokens = number("inputCacheRead")
-                        .filter(|n| *n > 0)
-                        .map(tail::provider);
-                    used.cache_write_tokens = number("inputCacheCreation")
-                        .filter(|n| *n > 0)
-                        .map(tail::provider);
-                    used.duration_ms = loop_event
-                        .get("llmStreamDurationMs")
-                        .and_then(Value::as_u64)
-                        .map(tail::provider);
-                    vec![used]
-                }
                 _ => Vec::new(),
             }
         }
@@ -309,7 +329,8 @@ mod tests {
             serde_json::json!({"type": "turn.prompt", "agentId": "main", "input": [{"type": "text", "text": "salut"}], "origin": "user", "time": 1_762_940_000_050_i64}),
             serde_json::json!({"type": "context.append_loop_event", "agentId": "main", "event": {"type": "tool.call", "stepUuid": "s", "toolCallId": "t1", "name": "Write", "args": {"path": "/Users/me/app/a.txt", "content": "x"}}, "time": 1_762_940_001_000_i64}),
             serde_json::json!({"type": "context.append_loop_event", "agentId": "main", "event": {"type": "tool.result", "toolCallId": "t1", "result": {"output": "ok", "durationMs": 12}}, "time": 1_762_940_001_100_i64}),
-            serde_json::json!({"type": "context.append_loop_event", "agentId": "main", "event": {"type": "step.end", "uuid": "s", "usage": {"inputOther": 100, "output": 20, "inputCacheRead": 900, "inputCacheCreation": 0}}, "time": 1_762_940_001_200_i64}),
+            serde_json::json!({"type": "context.append_loop_event", "agentId": "main", "event": {"type": "step.end", "uuid": "s", "usage": {"inputOther": 100, "output": 20, "inputCacheRead": 900, "inputCacheCreation": 0}}, "time": 1_762_940_001_150_i64}),
+            serde_json::json!({"type": "usage.record", "agentId": "main", "model": "kimi-k3", "usage": {"inputOther": 100, "output": 20, "inputCacheRead": 900, "inputCacheCreation": 0}, "usageScope": "turn", "time": 1_762_940_001_200_i64}),
             serde_json::json!({"type": "turn.ended", "agentId": "main", "turnId": 1, "reason": "completed", "durationMs": 1500, "time": 1_762_940_001_300_i64}),
         ];
         fs::write(
@@ -328,7 +349,7 @@ mod tests {
 
         let mut monitor = KimiMonitor::with_tail(
             home.clone(),
-            Tail::since(SystemTime::now() - Duration::from_secs(60)),
+            Tail::since(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
         );
         let events = monitor.poll(true, false);
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();

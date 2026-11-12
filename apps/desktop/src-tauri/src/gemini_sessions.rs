@@ -43,7 +43,8 @@ pub struct GeminiMonitor {
 /// `~/.gemini/tmp`, et `~/.cache/.gemini/tmp` où Gemini CLI écrit quand il
 /// tourne dans le bac à sable macOS (config/storage.ts, getGlobalRuntimeDir).
 pub fn roots() -> Vec<PathBuf> {
-    let home = tail::home();
+    // `GEMINI_CLI_HOME` remplace le dossier personnel (utils/paths.ts, homedir).
+    let home = tail::env_dir("GEMINI_CLI_HOME").unwrap_or_else(tail::home);
     vec![
         home.join(".gemini").join("tmp"),
         home.join(".cache").join(".gemini").join("tmp"),
@@ -67,9 +68,10 @@ impl GeminiMonitor {
         self.roots
             .iter()
             .flat_map(|root| tail::subdirs(root))
+            // `chats/session-*.jsonl`, et les sous-agents dans `chats/<parent>/<id>.jsonl`.
             .flat_map(|project| {
-                tail::recent_files(&project.join("chats"), |name| {
-                    name.starts_with("session-") && name.ends_with(".jsonl")
+                tail::recent_files_deep(&project.join("chats"), 1, &|name: &str| {
+                    name.ends_with(".jsonl")
                 })
             })
             .collect()
@@ -79,11 +81,23 @@ impl GeminiMonitor {
 impl Poll for GeminiMonitor {
     fn poll(&mut self, prompts: bool, commands: bool) -> Vec<SessionEvent> {
         let mut events = Vec::new();
-        for path in self.chats() {
+        let chats = self.chats();
+        self.tail.retain(&chats);
+        self.contexts.retain(|path, _| chats.contains(path));
+        for path in chats {
             let read = self.tail.read(&path);
             if read.fresh {
-                let project = path
-                    .parent()
+                // L'identifiant est dans l'en-tête, même quand le fichier est lu à partir de sa fin.
+                let header_id = tail::first_line(&path).and_then(|header| {
+                    header
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+                let chats_dir = path
+                    .ancestors()
+                    .find(|dir| dir.file_name().is_some_and(|name| name == "chats"));
+                let project = chats_dir
                     .and_then(Path::parent)
                     .and_then(|dir| fs::read_to_string(dir.join(".project_root")).ok())
                     .map(|root| root.trim().to_owned())
@@ -91,11 +105,12 @@ impl Poll for GeminiMonitor {
                 self.contexts.insert(
                     path.clone(),
                     Context {
-                        id: path
-                            .file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .unwrap_or("gemini-session")
-                            .to_owned(),
+                        id: header_id.unwrap_or_else(|| {
+                            path.file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .unwrap_or("gemini-session")
+                                .to_owned()
+                        }),
                         project_path: project,
                         ..Context::default()
                     },
@@ -292,7 +307,7 @@ mod tests {
 
         let mut monitor = GeminiMonitor::with_tail(
             vec![root.clone()],
-            Tail::since(SystemTime::now() - Duration::from_secs(60)),
+            Tail::since(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
         );
         let events = monitor.poll(true, false);
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();

@@ -16,6 +16,8 @@
 //! Une conversation ancienne reprise sert de point de départ à sa première
 //! sauvegarde vue, sauf si elle a bougé dans les 48 dernières heures : son
 //! état est alors relevé au lancement de l'app.
+//! Zed ne date une sauvegarde (`updated_at`) qu'à la fin d'une réponse de
+//! l'agent (thread.rs) : un message envoyé apparaît avec la réponse qui le suit.
 
 use crate::tail::{self, Poll};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -115,7 +117,7 @@ type Row = (String, String, Vec<u8>, Option<String>, Option<String>);
 fn rows(connection: &Connection, filter: &str, low: &str, high: &str) -> Vec<Row> {
     connection
         .prepare(&format!(
-            "SELECT id, data_type, data, folder_paths, created_at FROM threads WHERE {filter} ORDER BY updated_at LIMIT 200"
+            "SELECT id, data_type, data, folder_paths, created_at FROM threads WHERE {filter} ORDER BY updated_at LIMIT 1000"
         ))
         .and_then(|mut statement| {
             statement

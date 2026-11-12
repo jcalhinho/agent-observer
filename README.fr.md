@@ -285,14 +285,15 @@ de chaque dépôt. L'app le repère donc d'abord à son processus, puis lit cet 
 travail (ou un parent, jusqu'à la racine git) : tes messages (les lignes `####`), le modèle annoncé au
 démarrage, chaque `Applied edit to …` comme fichier modifié, et la ligne `Tokens: … sent, … received`.
 Aider y écrit des nombres arrondis (« 2.3k ») : ils sont marqués estimés, le coût s'affiche avec **≈**, et
-l'entrée nouvelle est ce qui a été envoyé moins le cache. Une session d'Aider commencée avant l'app est lue à
+l'entrée nouvelle est ce qui a été envoyé moins le cache. Les messages `/run`, `/test`, `/git` et `!` lancent
+une commande shell : leur texte n'est gardé que si tu gardes les commandes. Une session d'Aider commencée avant l'app est lue à
 partir de la fin de son historique.
 
 ### Crush et Zed
 
 - **Crush** ne garde, pour chaque session, que les tokens de sa **dernière étape**, remplacés à chaque étape
   et cache compris sans le détailler. L'app compte chaque changement comme une étape : le cache n'est pas
-  séparé (pas de taux de cache, coût sans remise de cache), et une étape très brève entre deux lectures
+  séparé (pas de taux de cache ; l'entrée est marquée estimée et le coût s'affiche avec **≈**), et une étape très brève entre deux lectures
   peut lui échapper.
 - **Zed** garde le **cumul** des tokens de chaque conversation et réécrit la conversation entière à chaque
   sauvegarde. L'app compare chaque sauvegarde à la précédente : les tokens de chaque échange sont la

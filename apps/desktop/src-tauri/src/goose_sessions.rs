@@ -69,6 +69,10 @@ pub struct GooseMonitor {
     sources: Vec<Source>,
     sessions: HashMap<String, Session>,
     started: HashSet<String>,
+    /// `message_id` déjà signalés : Goose réinsère toute une conversation (compaction,
+    /// copie, import) avec de nouveaux `id` (session_manager.rs, replace_conversation_inner).
+    seen: HashSet<String>,
+    started_at: chrono::DateTime<Utc>,
     tools: HashMap<String, (String, Option<String>, Option<String>)>,
     models: HashMap<String, String>,
 }
@@ -87,6 +91,8 @@ impl GooseMonitor {
                 .collect(),
             sessions: HashMap::new(),
             started: HashSet::new(),
+            seen: HashSet::new(),
+            started_at: Utc::now(),
             tools: HashMap::new(),
             models: HashMap::new(),
         }
@@ -157,40 +163,71 @@ impl GooseMonitor {
             ) else {
                 return Vec::new();
             };
-            let max = |table: &str| {
-                connection
-                    .query_row(
-                        &format!("SELECT COALESCE(MAX(id), 0) FROM {table}"),
-                        [],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .ok()
-            };
-            source.last_message = source.last_message.or_else(|| max("messages"));
-            source.last_usage = source.last_usage.or_else(|| max("usage_ledger"));
             source.connection = Some(connection);
         }
         let Some(connection) = source.connection.take() else {
             return Vec::new();
         };
+        // Point de départ de chaque table, pris dès qu'elle existe : rien d'antérieur n'est rattrapé.
+        let max = |table: &str| {
+            connection
+                .query_row(
+                    &format!("SELECT COALESCE(MAX(id), 0) FROM {table}"),
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok()
+        };
+        let read_messages = source.last_message.is_some();
+        let read_usage = source.last_usage.is_some();
+        source.last_message = source.last_message.or_else(|| max("messages"));
+        source.last_usage = source.last_usage.or_else(|| max("usage_ledger"));
         let mut events = Vec::new();
 
         // Les messages d'abord : ils annoncent la session et ses outils.
-        let messages: Vec<(i64, String, String, String, i64)> = connection
-            .prepare(
-                "SELECT id, session_id, role, content_json, created_timestamp FROM messages WHERE id > ?1 ORDER BY id LIMIT 500",
-            )
-            .and_then(|mut statement| {
-                statement
-                    .query_map(params![source.last_message.unwrap_or(0)], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-                    })?
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (id, session_id, role, content, created) in messages {
+        type MessageRow = (
+            i64,
+            String,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+        );
+        let messages: Vec<MessageRow> = if read_messages {
+            connection
+                .prepare(
+                    "SELECT id, session_id, role, content_json, created_timestamp, message_id, metadata_json \
+                     FROM messages WHERE id > ?1 ORDER BY id LIMIT 500",
+                )
+                .and_then(|mut statement| {
+                    statement
+                        .query_map(params![source.last_message.unwrap_or(0)], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+                        })?
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for (id, session_id, role, content, created, message_id, metadata) in messages {
             source.last_message = Some(id);
             let at = tail::parse_time(Some(&Value::from(created))).unwrap_or_else(Utc::now);
+            // Une conversation réinsérée garde ses dates d'origine : ce n'est pas de l'activité nouvelle.
+            if at < self.started_at - chrono::Duration::seconds(5)
+                || message_id.as_ref().is_some_and(|message_id| {
+                    !self.seen.insert(format!("{session_id}/{message_id}"))
+                })
+            {
+                continue;
+            }
+            // Un résumé de compaction est inséré avec le rôle user, mais caché à l'utilisateur.
+            let user_visible = metadata
+                .as_deref()
+                .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
+                .and_then(|metadata| metadata.get("userVisible").and_then(Value::as_bool))
+                .unwrap_or(true);
             if self.started.insert(session_id.clone()) {
                 events.push(self.event(&connection, &session_id, EventKind::SessionStarted, at));
             }
@@ -269,7 +306,7 @@ impl GooseMonitor {
             let has_tool_response = blocks
                 .iter()
                 .any(|block| block.get("type").and_then(Value::as_str) == Some("toolResponse"));
-            if role == "user" && !has_tool_response {
+            if role == "user" && !has_tool_response && user_visible {
                 let mut user = self.event(&connection, &session_id, EventKind::UserMessage, at);
                 if prompts && !texts.is_empty() {
                     user.content = Some(texts.join("\n"));
@@ -288,10 +325,14 @@ impl GooseMonitor {
             Option<i64>,
             i64,
         );
-        let usages: Vec<Row> = connection
+        let usages: Vec<Row> = if !read_usage {
+            Vec::new()
+        } else {
+            connection
             .prepare(
                 "SELECT id, session_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_timestamp \
-                 FROM usage_ledger WHERE id > ?1 ORDER BY id LIMIT 500",
+                 FROM usage_ledger WHERE id > ?1 AND (cost_source IS NULL OR cost_source != 'carried_forward') \
+                 ORDER BY id LIMIT 500",
             )
             .and_then(|mut statement| {
                 statement
@@ -300,7 +341,8 @@ impl GooseMonitor {
                     })?
                     .collect()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+        };
         for (id, session_id, model, input, output, cache_read, cache_write, created) in usages {
             source.last_usage = Some(id);
             if let Some(model) = &model {
@@ -365,14 +407,17 @@ mod tests {
         let mut monitor = GooseMonitor::new(vec![path.clone()]);
         assert!(monitor.poll(true, true).is_empty());
 
+        let now = Utc::now().timestamp();
         writer
-            .execute_batch(
+            .execute_batch(&format!(
                 "INSERT INTO sessions (id, session_type, working_dir) VALUES ('s1', 'terminal', '/Users/me/app');
-                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'user', '[{\"type\":\"text\",\"text\":\"list files\"}]', 1762940000);
-                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'assistant', '[{\"type\":\"toolRequest\",\"id\":\"t1\",\"toolCall\":{\"status\":\"success\",\"value\":{\"name\":\"developer__shell\",\"arguments\":{\"command\":\"ls\"}}}}]', 1762940001);
-                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'user', '[{\"type\":\"toolResponse\",\"id\":\"t1\",\"toolResult\":{\"status\":\"success\",\"value\":{\"content\":[],\"isError\":false}}}]', 1762940002);
-                 INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('s1', 1762940003, 'claude-sonnet-4-5', 1000, 40, 700, 100);",
-            )
+                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'user', '[{{\"type\":\"text\",\"text\":\"replayed by a compaction\"}}]', 1762000000);
+                 INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, cost_source) VALUES ('s1', {now}, 'claude-sonnet-4-5', 900000, 9000, 'carried_forward');
+                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'user', '[{{\"type\":\"text\",\"text\":\"list files\"}}]', {now});
+                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'assistant', '[{{\"type\":\"toolRequest\",\"id\":\"t1\",\"toolCall\":{{\"status\":\"success\",\"value\":{{\"name\":\"developer__shell\",\"arguments\":{{\"command\":\"ls\"}}}}}}}}]', {now});
+                 INSERT INTO messages (session_id, role, content_json, created_timestamp) VALUES ('s1', 'user', '[{{\"type\":\"toolResponse\",\"id\":\"t1\",\"toolResult\":{{\"status\":\"success\",\"value\":{{\"content\":[],\"isError\":false}}}}}}]', {now});
+                 INSERT INTO usage_ledger (session_id, created_timestamp, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('s1', {now}, 'claude-sonnet-4-5', 1000, 40, 700, 100);",
+            ))
             .unwrap();
         let events = monitor.poll(true, true);
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();

@@ -37,9 +37,11 @@ pub struct PiMonitor {
     contexts: HashMap<PathBuf, Context>,
 }
 
-/// `~/.pi/agent/sessions`.
+/// `~/.pi/agent/sessions`, ou `$PI_CODING_AGENT_DIR/sessions` (coding-agent/src/config.ts).
 pub fn pi_roots() -> Vec<PathBuf> {
-    vec![tail::home().join(".pi").join("agent").join("sessions")]
+    let agent = tail::env_dir("PI_CODING_AGENT_DIR")
+        .unwrap_or_else(|| tail::home().join(".pi").join("agent"));
+    vec![agent.join("sessions")]
 }
 
 /// `~/.omp/agent/sessions`, et `$XDG_DATA_HOME/omp/sessions` quand omp a été
@@ -69,12 +71,18 @@ impl PiMonitor {
 
 impl Poll for PiMonitor {
     fn poll(&mut self, prompts: bool, commands: bool) -> Vec<SessionEvent> {
+        // `<projet>/<date>_<id>.jsonl`, et les sous-sessions d'omp `<projet>/<session>/<agent>.jsonl`.
         let files: Vec<PathBuf> = self
             .roots
             .iter()
             .flat_map(|root| tail::subdirs(root))
-            .flat_map(|dir| tail::recent_files(&dir, |name| name.ends_with(".jsonl")))
+            .flat_map(|dir| {
+                tail::recent_files_deep(&dir, 1, &|name: &str| name.ends_with(".jsonl"))
+            })
             .collect();
+        self.tail.retain(&files);
+        self.contexts.retain(|path, _| files.contains(path));
+        let started_at = self.tail.started_at();
         let mut events = Vec::new();
         for path in files {
             let read = self.tail.read(&path);
@@ -95,6 +103,13 @@ impl Poll for PiMonitor {
             }
             let context = self.contexts.entry(path).or_default();
             for record in tail::json_lines(&read.lines) {
+                // Un embranchement, une copie ou une migration réécrit l'historique dans un
+                // fichier neuf : seules les entrées datées d'après le lancement sont nouvelles.
+                if record.get("type").and_then(Value::as_str) != Some("session")
+                    && tail::parse_time(record.get("timestamp")).is_some_and(|at| at < started_at)
+                {
+                    continue;
+                }
                 events.extend(project_record(
                     self.provider,
                     &record,
@@ -147,7 +162,8 @@ fn project_record(
             }
             Vec::new()
         }
-        Some("usage" | "model_usage") => {
+        // Résumés (compaction, branche) : un appel au modèle, facturé lui aussi.
+        Some("usage" | "model_usage" | "compaction" | "branch_summary") => {
             let model = record.get("model").and_then(Value::as_str);
             usage(
                 event(context, EventKind::ModelUsage),
@@ -304,7 +320,7 @@ mod tests {
         let mut monitor = PiMonitor::with_tail(
             Provider::Pi,
             vec![root.clone()],
-            Tail::since(SystemTime::now() - Duration::from_secs(60)),
+            Tail::since(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
         );
         let events = monitor.poll(false, true);
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
@@ -334,6 +350,36 @@ mod tests {
         assert_eq!(usage.cache_write_tokens.as_ref().map(|v| v.value), Some(30));
         assert_eq!(usage.duration_ms.as_ref().map(|v| v.value), Some(900));
         assert_eq!(events[4].command.as_deref(), Some("ls"));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_branch_that_copies_the_history_counts_nothing_twice() {
+        let root = std::env::temp_dir().join(format!("pi-branch-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("--Users-me-app--");
+        fs::create_dir_all(&dir).unwrap();
+        let mut monitor = PiMonitor::new(Provider::Pi, vec![root.clone()]);
+        assert!(monitor.poll(false, false).is_empty());
+        let now = Utc::now().to_rfc3339();
+        let lines = [
+            serde_json::json!({"type": "session", "version": 3, "id": "branch-1", "timestamp": now, "cwd": "/Users/me/app", "parentSession": "/x/old.jsonl"}),
+            serde_json::json!({"type": "message", "id": "3", "parentId": null, "timestamp": "2026-01-01T10:00:02.000Z", "message": {"role": "assistant", "model": "m", "content": [],
+                "usage": {"input": 10, "output": 5, "cacheRead": 2000, "cacheWrite": 0, "totalTokens": 2015}}}),
+        ];
+        fs::write(
+            dir.join("2026_branch-1.jsonl"),
+            lines
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let kinds: Vec<_> = monitor
+            .poll(false, false)
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(kinds, vec![EventKind::SessionStarted]);
         fs::remove_dir_all(root).ok();
     }
 

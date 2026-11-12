@@ -118,6 +118,16 @@ impl Tail {
         Appended { fresh, lines }
     }
 
+    /// L'heure de lancement de l'app : les entrées plus anciennes ne sont pas de l'activité nouvelle.
+    pub fn started_at(&self) -> DateTime<Utc> {
+        DateTime::<Utc>::from(self.started_at)
+    }
+
+    /// Oublie les fichiers qui ne sont plus regardés, pour ne pas grossir sur une longue session.
+    pub fn retain(&mut self, keep: &[PathBuf]) {
+        self.cursors.retain(|path, _| keep.contains(path));
+    }
+
     /// Place le curseur d'un fichier à `offset` (Aider : début de la session en cours).
     pub fn start_at(&mut self, path: &Path, offset: u64) {
         self.cursors.insert(
@@ -191,6 +201,35 @@ pub fn recent(path: &Path) -> bool {
                 .unwrap_or(true)
         })
         .unwrap_or(false)
+}
+
+/// Les fichiers récents sous `dir`, jusqu'à `depth` niveaux de dossiers, dont le nom vérifie `keep`.
+pub fn recent_files_deep(dir: &Path, depth: usize, keep: &impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut found = recent_files(dir, keep);
+    if depth > 0 {
+        for sub in subdirs(dir) {
+            found.extend(recent_files_deep(&sub, depth - 1, keep));
+        }
+    }
+    found
+}
+
+/// La première ligne JSON d'un fichier (son en-tête), lue sans tout charger.
+pub fn first_line(path: &Path) -> Option<Value> {
+    use std::io::BufRead;
+    let file = fs::File::open(path).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(file.take(1024 * 1024))
+        .read_line(&mut line)
+        .ok()?;
+    serde_json::from_str(line.trim_end()).ok()
+}
+
+/// Un dossier pris dans une variable d'environnement, s'il est donné.
+pub fn env_dir(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Les sous-dossiers d'un dossier (vide s'il n'existe pas).

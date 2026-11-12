@@ -177,7 +177,7 @@ fn read(
         .connection
         .prepare(
             "SELECT id, session_id, role, parts, model, created_at, updated_at FROM messages \
-             WHERE updated_at >= ?1 ORDER BY created_at, updated_at LIMIT 500",
+             WHERE updated_at >= ?1 ORDER BY updated_at, created_at LIMIT 500",
         )
         .and_then(|mut statement| {
             statement
@@ -207,7 +207,14 @@ fn read(
         let parts: Vec<Value> = serde_json::from_str(&parts).unwrap_or_default();
         let of = |kind: &'static str| parts_of(&parts, kind);
         match role.as_str() {
-            "user" if created >= started_at && database.users.insert(id.clone()) => {
+            // Comme `IsPrompt` (internal/message/content.go) : un message fait d'une commande
+            // shell ou d'un rapport de sous-agent n'est pas une demande de l'utilisateur.
+            "user"
+                if created >= started_at
+                    && of("shell_command").next().is_none()
+                    && of("sub_agent_report").next().is_none()
+                    && database.users.insert(id.clone()) =>
+            {
                 let mut user = event(database, &session, EventKind::UserMessage, at);
                 if prompts {
                     let text: Vec<&str> = of("text")
@@ -312,7 +319,9 @@ fn read(
             EventKind::ModelUsage,
             tail::parse_time(Some(&Value::from(updated))).unwrap_or_else(Utc::now),
         );
-        usage.input_tokens = (prompt > 0).then(|| tail::provider(prompt as u64));
+        // `prompt_tokens` = entrée + lectures et écritures de cache (internal/agent/agent.go),
+        // sans le détail : marqué estimé, puisque le coût ne peut pas appliquer le tarif du cache.
+        usage.input_tokens = (prompt > 0).then(|| tail::estimated(prompt as u64));
         usage.output_tokens = (completion > 0).then(|| tail::provider(completion as u64));
         events.push(usage);
     }

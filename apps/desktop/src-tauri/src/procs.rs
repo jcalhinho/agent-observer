@@ -34,6 +34,10 @@ pub fn snapshot() -> Vec<ProcInfo> {
             .with_exe(UpdateKind::Always)
             .with_cwd(UpdateKind::Always),
     );
+    infos(&system)
+}
+
+fn infos(system: &System) -> Vec<ProcInfo> {
     system
         .processes()
         .values()
@@ -52,6 +56,34 @@ pub fn snapshot() -> Vec<ProcInfo> {
             start_time: process.start_time(),
         })
         .collect()
+}
+
+/// Un instantané tenu à jour d'un passage à l'autre : la ligne de commande, l'exécutable et
+/// le dossier ne sont lus qu'une fois par processus, ce qui allège une lecture toutes les
+/// quelques secondes.
+#[derive(Default)]
+pub struct Watcher {
+    system: Option<System>,
+}
+
+impl Watcher {
+    pub fn snapshot(&mut self) -> Vec<ProcInfo> {
+        if self.system.is_none() {
+            self.system = System::new().ok();
+        }
+        let Some(system) = self.system.as_mut() else {
+            return Vec::new();
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::OnlyIfNotSet)
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cwd(UpdateKind::OnlyIfNotSet),
+        );
+        infos(system)
+    }
 }
 
 /// Ports TCP sur lesquels un processus ecoute, pour trouver le serveur

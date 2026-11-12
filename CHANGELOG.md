@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-11-12
+
+### Fixed
+Found by an independent review of the 0.18 connectors against each agent's source code:
+- **Goose**: a compaction, copy or import rewrites a whole conversation with new row ids; its old messages
+  and tools were counted again. Rows dated before the app started, or already seen, are now skipped. The
+  `carried_forward` usage lines (a session's whole past total, written once) are no longer counted, and
+  compaction summaries hidden from the user no longer count as messages.
+- **pi and omp**: a branch, fork or migration writes the whole history into a new file; it was counted twice.
+  Entries dated before the app started are now skipped. Summary calls (compaction, branch) are counted, omp
+  subsessions are read, and `PI_CODING_AGENT_DIR` is honoured.
+- **Aider**: a first session in a repository (no history file yet) was missed, and an Aider seen before it
+  wrote its header could replay the previous session. The history is now looked for at every pass, and only
+  a header dated at or after the process start is used. `/run`, `/test`, `/git` and `!` prompts are shell
+  commands: their text is kept only when commands are kept. `python -m aider` is recognised.
+- **Crush**: its input tokens include the cache without breaking it out; they are now marked estimated (≈)
+  instead of reported. Shell-command and subagent-report messages no longer count as your messages, and new
+  rows are read in update order.
+- **Gemini CLI**: subagent logs (`chats/<parent>/<id>.jsonl`) are read, the session id always comes from the
+  log's header, and `GEMINI_CLI_HOME` is honoured.
+- **Kimi Code**: tokens come from `usage.record`, which also covers compactions; `turn.steer` messages count;
+  nested subagents are read; a subagent's log no longer starts a session; `KIMI_CODE_HOME` is honoured.
+- Readers forget files that went quiet (memory stays flat over long runs), the process list keeps its state
+  between passes (command line, executable and folder read once per process), and Zed's initial snapshot covers
+  up to 1,000 recent threads.
+
 ## [0.18.0] - 2026-11-12
 
 ### Added
