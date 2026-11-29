@@ -358,7 +358,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("pi-branch-{}", uuid::Uuid::new_v4()));
         let dir = root.join("--Users-me-app--");
         fs::create_dir_all(&dir).unwrap();
-        let mut monitor = PiMonitor::new(Provider::Pi, vec![root.clone()]);
+        // Started a second ago: on Windows a file's creation time comes from a coarser clock and can
+        // read a few milliseconds earlier than a `SystemTime::now()` taken just before it.
+        let mut monitor = PiMonitor::with_tail(
+            Provider::Pi,
+            vec![root.clone()],
+            Tail::since(SystemTime::now() - Duration::from_secs(1)),
+        );
         assert!(monitor.poll(false, false).is_empty());
         let now = Utc::now().to_rfc3339();
         let lines = [
