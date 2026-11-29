@@ -19,7 +19,7 @@ watch:
     why: Gemini prices in apps/desktop/src/ui/pricing.ts (GOOGLE_CHECKED_ON)
   - id: alibaba-pricing
     url: https://www.alibabacloud.com/help/en/model-studio/model-pricing
-    start: "Model API calls are billed on a pay-as-you-go basis"
+    start: "Model invocation uses the pay-as-you-go billing method by default"
     end: "Thank you! We've received your feedback."
     why: Qwen prices in apps/desktop/src/ui/pricing.ts (ALIBABA_CHECKED_ON)
   - id: deepseek-pricing
@@ -76,7 +76,7 @@ watch:
     url: https://raw.githubusercontent.com/continuedev/continue/main/packages/config-yaml/src/schemas/data/base.ts
     why: base fields (timestamp) in continue_sessions.rs
   - id: hermes-session-tables
-    url: https://raw.githubusercontent.com/NousResearch/hermes-agent/main/hermes_state_common.py
+    url: https://raw.githubusercontent.com/NousResearch/hermes-agent/main/persistence/sqlite/_schema_ddl.py
     start: "CREATE TABLE IF NOT EXISTS sessions ("
     end: "CREATE TABLE IF NOT EXISTS runtime_epoch ("
     why: sessions / messages / session_model_usage queries in hermes_sessions.rs

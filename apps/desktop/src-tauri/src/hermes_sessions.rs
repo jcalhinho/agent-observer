@@ -2,7 +2,7 @@
 //!
 //! Hermes (github.com/NousResearch/hermes-agent) keeps every session in SQLite: `state.db` in its
 //! home (`$HERMES_HOME`, else `~/.hermes`), and one per profile in `profiles/<name>/state.db`. The
-//! columns read here come from `SCHEMA_SQL` in `hermes_state_common.py` (schema version 33):
+//! columns read here come from `SCHEMA_SQL` in `persistence/sqlite/_schema_ddl.py` (schema version 33):
 //!
 //! - `messages`: one row per message. An assistant message lists its tool calls in `tool_calls`
 //!   (OpenAI shape, `function.name` and `function.arguments`); a `tool` row is the result, and a

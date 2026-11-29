@@ -101,9 +101,17 @@ describe("estimated cost", () => {
     const cost = estimateCost([
       event("claude_code", "model_usage", 0, { model: provider("claude-opus-5-5"), input_tokens: provider(1_000_000), output_tokens: provider(0), cache_read_tokens: provider(10_000_000), cache_write_tokens: provider(1_000_000) })
     ])!;
-    // Opus 5.5: 4 $ input → 0.4 $ cache read and 5 $ cache write per million.
-    expect(cost.value).toBeCloseTo(4 + 10 * 0.4 + 5, 10);
+    // Opus 5.5: 4 $ input → 0.2 $ cache read (0.05x) and 5 $ cache write per million.
+    expect(cost.value).toBeCloseTo(4 + 10 * 0.2 + 5, 10);
     expect(cost.unpricedEvents).toBe(0);
+  });
+
+  it("prices cache hits at each Claude model's own multiplier", () => {
+    const hits = (model: string) => estimateCost([event("claude_code", "model_usage", 0, { model: provider(model), input_tokens: provider(0), output_tokens: provider(0), cache_read_tokens: provider(1_000_000) })])!.value;
+    expect(hits("claude-fable-5-1")).toBeCloseTo(0.25, 10); // 0.025x of 10 $
+    expect(hits("claude-mythos-5-2")).toBeCloseTo(0.2, 10); // 0.025x of 8 $
+    expect(hits("claude-sonnet-5-5")).toBeCloseTo(0.1, 10); // 0.05x of 2 $
+    expect(hits("claude-sonnet-4-6")).toBeCloseTo(0.3, 10); // 0.1x of 3 $
   });
 
   it("prices each event with its own model and flags the estimate", () => {
@@ -116,7 +124,7 @@ describe("estimated cost", () => {
     expect(cost.value).toBeCloseTo(3 + 1.5 + 2, 10);
     expect(cost.pricedEvents).toBe(2);
     expect(cost.unpricedEvents).toBe(0);
-    expect(cost.prices.map((price) => price.checkedOn)).toEqual(["2026-10-06", "2026-10-06"]);
+    expect(cost.prices.map((price) => price.checkedOn)).toEqual(["2026-11-29", "2026-11-29"]);
   });
 
   it("reports unknown models, missing models and incomplete counts as unpriced", () => {
@@ -134,10 +142,12 @@ describe("estimated cost", () => {
     expect(cost.unpricedModels).toEqual(["claude-haiku-4-5", "modèle non fourni", "some-unknown-model"]);
   });
 
-  it("does not price requests above a model's base-rate threshold", () => {
-    expect(estimateCost([
-      event("claude_code", "tool_finished", 0, { model: provider("claude-haiku-5-5"), input_tokens: provider(150_000), output_tokens: provider(10) })
-    ])).toBeNull();
+  it("prices a whole request at the higher rate once its prompt passes a model's threshold", () => {
+    const haiku = (input: number) => estimateCost([
+      event("claude_code", "tool_finished", 0, { model: provider("claude-haiku-5-5"), input_tokens: provider(input), output_tokens: provider(10) })
+    ])!.value;
+    expect(haiku(100_000)).toBeCloseTo((100_000 * 0.1 + 10 * 0.5) / 1e6, 12);
+    expect(haiku(150_000)).toBeCloseTo((150_000 * 0.5 + 10 * 2.5) / 1e6, 12);
   });
 
   it("prices Codex (OpenAI) cache reads and writes, and the long-context tier", () => {
@@ -190,8 +200,8 @@ describe("estimated cost", () => {
 
   it("stops pricing a promotional rate past the date it was announced for", () => {
     const sol = (occurred_at: string) => event("codex", "model_usage", 0, { occurred_at, model: provider("gpt-5.6-sol"), input_tokens: provider(100_000), output_tokens: provider(0) });
-    expect(estimateCost([sol("2026-11-21T12:00:00Z")])!.value).toBeCloseTo(0.4, 10);
-    expect(estimateCost([sol("2026-11-22T12:00:00Z")])).toBeNull();
+    expect(estimateCost([sol("2026-11-30T12:00:00Z")])!.value).toBeCloseTo(0.4, 10);
+    expect(estimateCost([sol("2026-12-01T12:00:00Z")])).toBeNull();
   });
 
   it("returns null when nothing can be priced", () => {

@@ -57,19 +57,29 @@ export type ModelPrice = {
 };
 
 const ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing";
-const ANTHROPIC_CHECKED_ON = "2026-10-06";
+const ANTHROPIC_CHECKED_ON = "2026-11-29";
 
-/** Anthropic bills cache reads at 0.1x and 5-minute cache writes at 1.25x the base input price. */
-function anthropic(ids: string[], label: string, inputPerMTok: number, outputPerMTok: number, upToPromptTokens?: number): ModelPrice {
+/** [highest prompt tokens of the tier (none for the last), input, output]. */
+type AnthropicTier = [upTo: number | undefined, input: number, output: number];
+
+/**
+ * Anthropic bills 5-minute cache writes at 1.25x the base input price and cache hits at 0.1x,
+ * except 0.025x on Fable/Mythos 5.1 and later and 0.05x on Opus 5.5 and Sonnet 5.5.
+ */
+function anthropicTiers(ids: string[], label: string, tiers: AnthropicTier[], cacheHit = 0.1): ModelPrice {
   return {
     ids, label, vendor: "Anthropic", currency: "USD",
-    tiers: [{ upToPromptTokens, inputPerMTok, outputPerMTok, cacheReadPerMTok: inputPerMTok * 0.1, cacheWritePerMTok: inputPerMTok * 1.25 }],
+    tiers: tiers.map(([upToPromptTokens, inputPerMTok, outputPerMTok]) => ({ upToPromptTokens, inputPerMTok, outputPerMTok, cacheReadPerMTok: inputPerMTok * cacheHit, cacheWritePerMTok: inputPerMTok * 1.25 })),
     source: ANTHROPIC_PRICING, checkedOn: ANTHROPIC_CHECKED_ON
   };
 }
 
+function anthropic(ids: string[], label: string, inputPerMTok: number, outputPerMTok: number, cacheHit = 0.1): ModelPrice {
+  return anthropicTiers(ids, label, [[undefined, inputPerMTok, outputPerMTok]], cacheHit);
+}
+
 const OPENAI_PRICING = "https://developers.openai.com/api/docs/pricing";
-const OPENAI_CHECKED_ON = "2026-10-21";
+const OPENAI_CHECKED_ON = "2026-11-29";
 /** OpenAI's short/long context boundary: "Long: >272K input tokens". */
 const OPENAI_SHORT_CONTEXT = 272_000;
 const OPENAI_CACHE_WRITE_NOTE = "Écritures de cache au tarif 30 min, la durée par défaut (Codex ne précise pas la durée demandée).";
@@ -92,7 +102,7 @@ function openai(id: string, label: string, short: Rates, long?: Rates, extra: Pa
 }
 
 const GOOGLE_PRICING = "https://ai.google.dev/gemini-api/docs/pricing";
-const GOOGLE_CHECKED_ON = "2026-10-21";
+const GOOGLE_CHECKED_ON = "2026-11-29";
 /** Gemini Pro models switch to higher rates for "prompts > 200k tokens". */
 const GEMINI_LONG_PROMPT = 200_000;
 const GEMINI_NOTE = "Tarif texte ; le coût de stockage du cache explicite n’est pas compté.";
@@ -108,7 +118,7 @@ function geminiPro(ids: string[], label: string, base: [number, number, number],
 }
 
 const ALIBABA_PRICING = "https://www.alibabacloud.com/help/en/model-studio/model-pricing";
-const ALIBABA_CHECKED_ON = "2026-10-21";
+const ALIBABA_CHECKED_ON = "2026-11-29";
 const ALIBABA_NOTE = "Tarif Singapour (international), prix catalogue hors promotion. Qwen Code active le cache explicite : lectures à 10 % du prix d’entrée ; la création de cache (125 %) n’est pas rapportée et reste comptée au prix d’entrée.";
 
 /**
@@ -126,7 +136,7 @@ function alibaba(ids: string[], label: string, tiers: Array<[upTo: number, input
 }
 
 const DEEPSEEK_PRICING = "https://api-docs.deepseek.com/quick_start/pricing";
-const DEEPSEEK_CHECKED_ON = "2026-10-21";
+const DEEPSEEK_CHECKED_ON = "2026-11-29";
 /** "Off-peak rates are half of the peak rates. Peak hours are 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday." */
 const DEEPSEEK_OFF_PEAK: OffPeakRule = { multiplier: 0.5, peakHoursUtc: [[1, 4], [6, 10]] };
 
@@ -139,34 +149,38 @@ function deepseek(ids: string[], label: string, [cacheReadPerMTok, inputPerMTok,
 }
 
 const MOONSHOT_PRICING = "https://platform.kimi.ai/docs/pricing/chat";
-const MOONSHOT_CHECKED_ON = "2026-10-21";
+const MOONSHOT_CHECKED_ON = "2026-11-29";
 
 function moonshot(id: string, label: string, tier: PriceTier, note?: string): ModelPrice {
   return { ids: [id], label, vendor: "Moonshot AI", currency: "USD", tiers: [tier], note, source: MOONSHOT_PRICING, checkedOn: MOONSHOT_CHECKED_ON };
 }
 
 export const MODEL_PRICES: ModelPrice[] = [
-  anthropic(["claude-fable-5-1"], "Claude Fable 5.1", 10, 50),
-  anthropic(["claude-fable-5"], "Claude Fable 5", 10, 50),
-  anthropic(["claude-opus-5-5"], "Claude Opus 5.5", 4, 20),
+  anthropic(["claude-fable-5-2", "claude-mythos-5-2"], "Claude Fable 5.2", 8, 40, 0.025),
+  anthropic(["claude-fable-5-1", "claude-mythos-5-1"], "Claude Fable 5.1", 10, 50, 0.025),
+  anthropic(["claude-fable-5", "claude-mythos-5"], "Claude Fable 5", 10, 50),
+  anthropic(["claude-opus-5-5"], "Claude Opus 5.5", 4, 20, 0.05),
   anthropic(["claude-opus-5"], "Claude Opus 5", 5, 25),
   anthropic(["claude-opus-4-8"], "Claude Opus 4.8", 5, 25),
   anthropic(["claude-opus-4-7"], "Claude Opus 4.7", 5, 25),
   anthropic(["claude-opus-4-6"], "Claude Opus 4.6", 5, 25),
-  anthropic(["claude-sonnet-5-5"], "Claude Sonnet 5.5", 2, 10),
+  anthropic(["claude-sonnet-5-5"], "Claude Sonnet 5.5", 2, 10, 0.05),
   anthropic(["claude-sonnet-5"], "Claude Sonnet 5", 2, 10),
   anthropic(["claude-sonnet-4-6"], "Claude Sonnet 4.6", 3, 15),
-  // Higher rate beyond 100K input tokens per request, not given: such requests stay unpriced.
-  anthropic(["claude-haiku-5-5"], "Claude Haiku 5.5", 0.1, 0.5, 100_000),
+  // "for prompts up to 100,000 tokens" / "for prompts over 100,000 tokens".
+  anthropicTiers(["claude-haiku-5-5"], "Claude Haiku 5.5", [[100_000, 0.1, 0.5], [undefined, 0.5, 2.5]]),
   anthropic(["claude-haiku-4-5"], "Claude Haiku 4.5", 1, 5),
 
   // [input, cached input, cache write (30 min), output]; second array: >272K-token request.
+  openai("gpt-6.2-astra", "GPT-6.2 Astra", [8, 0.4, 10, 40], [16, 0.8, 20, 60]),
+  openai("gpt-6.2-sol", "GPT-6.2 Sol", [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]),
   openai("gpt-6-astra", "GPT-6 Astra", [10, 1, 12.5, 50], [20, 2, 25, 75]),
   openai("gpt-6.1-sol", "GPT-6.1 Sol", [2, 0.1, 2.5, 10], [4, 0.2, 5, 15]),
+  openai("gpt-6.1-terra", "GPT-6.1 Terra", [1, 0.05, 1.25, 5], [2, 0.1, 2.5, 7.5]),
   openai("gpt-6-sol", "GPT-6 Sol", [2, 0.2, 2.5, 10], [4, 0.4, 5, 15]),
   openai("gpt-6-luna", "GPT-6 Luna", [0.1, 0.01, 0.125, 0.5], [0.2, 0.02, 0.25, 0.75]),
-  // Promotional price "available at least through November 21, 2026": re-check before extending.
-  openai("gpt-5.6-sol", "GPT-5.6 Sol", [4, 0.4, 5, 20], [8, 0.8, 10, 30], { effectiveUntil: "2026-11-22" }),
+  // "GPT-5.6 Sol's promotional pricing is available until November 30, 2026": the later price is not published.
+  openai("gpt-5.6-sol", "GPT-5.6 Sol", [4, 0.4, 5, 20], [8, 0.8, 10, 30], { effectiveUntil: "2026-12-01" }),
   openai("gpt-5.6-terra", "GPT-5.6 Terra", [2, 0.2, 2.5, 12], [4, 0.4, 5, 18]),
   openai("gpt-5.6-luna", "GPT-5.6 Luna", [0.2, 0.02, 0.25, 1.2], [0.4, 0.04, 0.5, 1.8]),
   openai("gpt-5.5", "GPT-5.5", [5, 0.5, 5, 30], [10, 1, 10, 45]),
@@ -181,8 +195,12 @@ export const MODEL_PRICES: ModelPrice[] = [
   openai("gpt-5-nano", "GPT-5 nano", [0.05, 0.005, 0.05, 0.4]),
 
   // [input, output (thinking included), context caching].
+  gemini(["gemini-4-carbon"], "Gemini 4 Carbon", [2, 10, 0.1], { effectiveUntil: "2026-12-01" }),
+  gemini(["gemini-4-carbon"], "Gemini 4 Carbon", [4, 20, 0.2], { effectiveFrom: "2026-12-01" }),
   gemini(["gemini-4-argon"], "Gemini 4 Argon", [2, 10, 0.1], { effectiveUntil: "2026-12-01" }),
   gemini(["gemini-4-argon"], "Gemini 4 Argon", [4, 20, 0.2], { effectiveFrom: "2026-12-01" }),
+  gemini(["gemini-4-neon"], "Gemini 4 Neon", [3, 15, 0.15]),
+  gemini(["gemini-4-hydrogen"], "Gemini 4 Hydrogen", [1.5, 7.5, 0.075]),
   gemini(["gemini-3.8-flash"], "Gemini 3.8 Flash", [0.75, 3.75, 0.075], { effectiveUntil: "2027-01-01" }),
   gemini(["gemini-3.8-flash"], "Gemini 3.8 Flash", [1.5, 7.5, 0.15], { effectiveFrom: "2027-01-01" }),
   gemini(["gemini-3.6-flash"], "Gemini 3.6 Flash", [0.75, 3.75, 0.075], { effectiveUntil: "2027-01-01" }),
@@ -197,6 +215,7 @@ export const MODEL_PRICES: ModelPrice[] = [
 
   // [highest input tokens per request, input, output]; same price in thinking and non-thinking modes.
   alibaba(["qwen3-coder-flash", "qwen3-coder-flash-2025-07-28"], "Qwen3-Coder-Flash", [[32_000, 0.3, 1.5], [128_000, 0.5, 2.5], [256_000, 0.8, 4], [1_000_000, 1.6, 9.6]]),
+  alibaba(["qwen4-max"], "Qwen4-Max", [[1_000_000, 1.5, 4.5]], false),
   alibaba(["qwen3.8-max", "qwen3.8-max-0902"], "Qwen3.8-Max", [[1_000_000, 2, 6]], false),
   alibaba(["qwen3.7-max", "qwen3.7-max-2026-06-08", "qwen3.7-max-2026-05-20"], "Qwen3.7-Max", [[1_000_000, 2.5, 7.5]]),
   alibaba(["qwen3.7-plus", "qwen3.7-plus-2026-05-26"], "Qwen3.7-Plus", [[256_000, 0.4, 1.6], [1_000_000, 1.2, 4.8]]),
@@ -212,6 +231,7 @@ export const MODEL_PRICES: ModelPrice[] = [
   deepseek(["deepseek-v4-pro"], "DeepSeek V4 Pro", [0.044, 1.32, 3.96]),
 
   // K3 bills cache writes (5-minute TTL by default); K2 models have no write charge, so written tokens cost plain input.
+  moonshot("kimi-k3.1-pro", "Kimi K3.1 Pro", { inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.2, cacheWritePerMTok: 2 }, "Écritures de cache au tarif 5 min, la durée par défaut."),
   moonshot("kimi-k3", "Kimi K3", { inputPerMTok: 3, outputPerMTok: 15, cacheReadPerMTok: 0.3, cacheWritePerMTok: 3 }, "Écritures de cache au tarif 5 min, la durée par défaut."),
   moonshot("kimi-k2.7-code", "Kimi K2.7 Code", { inputPerMTok: 0.95, outputPerMTok: 4, cacheReadPerMTok: 0.19, cacheWritePerMTok: 0.95 }),
   moonshot("kimi-k2.7-code-highspeed", "Kimi K2.7 Code Highspeed", { inputPerMTok: 1.9, outputPerMTok: 8, cacheReadPerMTok: 0.38, cacheWritePerMTok: 1.9 }),
