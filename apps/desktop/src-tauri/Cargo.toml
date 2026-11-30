@@ -24,7 +24,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["net"] }
 serde_json = "1"
 uuid.workspace = true
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 sha2.workspace = true
 ruzstd = "0.9"
 
