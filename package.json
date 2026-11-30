@@ -17,8 +17,8 @@
     "test:mcp": "node --test tools/mcp/agent-observer-mcp.test.mjs"
   },
   "devDependencies": {
-    "@types/node": "^22.14.1",
+    "@types/node": "^22.20.7",
     "typescript": "^5.8.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }
